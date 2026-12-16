@@ -1,5 +1,6 @@
 """Tests for the behaviour Clutch's fork adds on top of upstream."""
 
+from types import SimpleNamespace
 from typing import Any, Optional
 
 import pytest
@@ -28,6 +29,22 @@ def department_and_employee_tables(base: Any):
         name = Column(String, nullable=False)
         department_id = Column(Integer, ForeignKey("department.id"))
         department = relationship("Department", back_populates="employees")
+
+    return Department, Employee
+
+
+@pytest.fixture
+def noload_department_and_employee_tables(base: Any):
+    class Department(base):
+        __tablename__ = "department"
+        id = Column(Integer, autoincrement=True, primary_key=True)
+        employees = relationship("Employee", back_populates="department", lazy="noload")
+
+    class Employee(base):
+        __tablename__ = "employee"
+        id = Column(Integer, autoincrement=True, primary_key=True)
+        department_id = Column(Integer, ForeignKey("department.id"))
+        department = relationship("Department", back_populates="employees", lazy="noload")
 
     return Department, Employee
 
@@ -157,3 +174,76 @@ async def test_arguments_attached_to_generated_fields_reach_their_resolvers(
         }
     finally:
         del Department, Employee
+
+
+class _RecordingLoader:
+    def __init__(self, loaded: object) -> None:
+        self.loaded = loaded
+        self.loaded_keys: list = []
+
+    def loader_for(self, relationship):
+        return self
+
+    async def load(self, key, **kwargs):
+        self.loaded_keys.append(key)
+        return self.loaded
+
+
+@pytest.mark.asyncio
+async def test_unloaded_noload_list_relationship_resolves_without_the_loader(
+    noload_department_and_employee_tables,
+):
+    department_table, _ = noload_department_and_employee_tables
+    mapper = StrawberrySQLAlchemyMapper()
+    resolver = mapper.relationship_resolver_for(
+        department_table.__mapper__.relationships["employees"]
+    )
+    loader = _RecordingLoader(loaded=["loaded employee"])
+
+    related = await resolver(
+        department_table(id=1),
+        SimpleNamespace(context={"sqlalchemy_loader": loader}),
+    )
+
+    assert list(related) == []
+    assert loader.loaded_keys == []
+
+
+@pytest.mark.asyncio
+async def test_unloaded_noload_scalar_relationship_without_a_value_uses_the_loader(
+    noload_department_and_employee_tables,
+):
+    _, employee_table = noload_department_and_employee_tables
+    mapper = StrawberrySQLAlchemyMapper()
+    resolver = mapper.relationship_resolver_for(
+        employee_table.__mapper__.relationships["department"]
+    )
+    loader = _RecordingLoader(loaded="loaded department")
+
+    related = await resolver(
+        employee_table(id=1, department_id=7),
+        SimpleNamespace(context={"sqlalchemy_loader": loader}),
+    )
+
+    assert related == "loaded department"
+    assert loader.loaded_keys == [(7,)]
+
+
+@pytest.mark.asyncio
+async def test_unloaded_lazy_select_relationship_uses_the_loader(
+    department_and_employee_tables,
+):
+    department_table, _ = department_and_employee_tables
+    mapper = StrawberrySQLAlchemyMapper()
+    resolver = mapper.relationship_resolver_for(
+        department_table.__mapper__.relationships["employees"]
+    )
+    loader = _RecordingLoader(loaded=["loaded employee"])
+
+    related = await resolver(
+        department_table(id=1),
+        SimpleNamespace(context={"sqlalchemy_loader": loader}),
+    )
+
+    assert related == ["loaded employee"]
+    assert loader.loaded_keys == [(1,)]

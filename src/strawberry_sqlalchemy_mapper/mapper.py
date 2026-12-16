@@ -648,6 +648,13 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                 if relationship.key not in instance_state.unloaded:
                     related_objects = getattr(self, relationship.key)
                 else:
+                    # Reading a ``noload`` relationship never queries the database:
+                    # it gives whatever the caller put on the instance, or an empty
+                    # value. Return what it gives rather than querying the loader.
+                    if relationship.lazy == "noload":
+                        related_objects = getattr(self, relationship.key, None)
+                        if related_objects is not None:
+                            return related_objects
                     relationship_key = _get_relationship_key(
                         self,
                         relationship,
@@ -677,6 +684,13 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                 if relationship.key not in instance_state.unloaded:
                     related_objects = getattr(self, relationship.key)
                 else:
+                    # Reading a ``noload`` relationship never queries the database:
+                    # it gives whatever the caller put on the instance, or an empty
+                    # value. Return what it gives rather than querying the loader.
+                    if relationship.lazy == "noload":
+                        related_objects = getattr(self, relationship.key, None)
+                        if related_objects is not None:
+                            return related_objects
                     relationship_key = _get_relationship_key(
                         self,
                         relationship,
