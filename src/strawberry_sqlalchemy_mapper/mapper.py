@@ -2,6 +2,7 @@ import ast
 import asyncio
 import collections.abc
 import dataclasses
+import inspect as python_inspect
 import sys
 import types
 import uuid
@@ -143,6 +144,27 @@ def _get_relationship_key(model: object, relationship: RelationshipProperty) -> 
     return tuple(
         getattr(model, local.key) for local, _ in relationship.local_remote_pairs or [] if local.key
     )
+
+
+def _accept_extra_arguments(resolver: Callable[..., Any]) -> Callable[..., Any]:
+    """Hide a resolver's ``**kwargs`` from the GraphQL schema.
+
+    Strawberry turns every parameter of a resolver's signature, ``**kwargs``
+    included, into a GraphQL argument. Callers may attach their own arguments to
+    a generated field by replacing its resolver's ``arguments``; the resolver
+    takes ``**kwargs`` so that Strawberry can pass those values in, and this
+    removes ``**kwargs`` from the signature Strawberry reads so it is not
+    exposed as an argument itself.
+    """
+    signature = python_inspect.signature(resolver)
+    resolver.__signature__ = signature.replace(  # type: ignore[attr-defined]
+        parameters=[
+            parameter
+            for parameter in signature.parameters.values()
+            if parameter.kind is not python_inspect.Parameter.VAR_KEYWORD
+        ]
+    )
+    return resolver
 
 
 class WithStrawberrySQLAlchemyObjectDefinition(
@@ -429,14 +451,19 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
         return any(local_col.nullable for local_col, _ in relationship.local_remote_pairs or [])
 
     def _add_annotation(
-        self, type_: Any, key: str, annotation: Any, generated_field_keys: List[str]
+        self,
+        type_: Any,
+        key: str,
+        annotation: Any,
+        generated_field_keys: List[str],
+        description: Optional[str] = None,
     ) -> None:
         """
         Add type annotation to the given type.
         """
         type_.__annotations__[key] = annotation
         if not hasattr(type_, key):
-            setattr(type_, key, field())
+            setattr(type_, key, field(description=description))
         generated_field_keys.append(key)
 
     def _get_association_proxy_annotation(
@@ -488,7 +515,10 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
             after: Optional[str] = None,
             last: Optional[int] = None,
             before: Optional[str] = None,
+            **kwargs,
         ):
+            # ``**kwargs`` takes the arguments a caller attached to the field (see
+            # ``_accept_extra_arguments``); they are not passed to ``resolver``.
             # Pass pagination parameters to the resolver
             related_objects = await resolver(
                 self, info, first=first, after=after, last=last, before=before
@@ -526,6 +556,7 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                 has_more_previous=has_more_previous,
             )
 
+        _accept_extra_arguments(wrapper)
         setattr(wrapper, _IS_GENERATED_RESOLVER_KEY, True)
 
         return wrapper
@@ -616,11 +647,19 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                 after: Optional[str] = None,
                 last: Optional[int] = None,
                 before: Optional[str] = None,
+                **kwargs,
             ):
                 instance_state = cast("InstanceState", inspect(self))
                 if relationship.key not in instance_state.unloaded:
                     related_objects = getattr(self, relationship.key)
                 else:
+                    # Reading a ``noload`` relationship never queries the database:
+                    # it gives whatever the caller put on the instance, or an empty
+                    # value. Return what it gives rather than querying the loader.
+                    if relationship.lazy == "noload":
+                        related_objects = getattr(self, relationship.key, None)
+                        if related_objects is not None:
+                            return related_objects
                     relationship_key = _get_relationship_key(
                         self,
                         relationship,
@@ -639,16 +678,24 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                     )
                 return related_objects
 
+            _accept_extra_arguments(resolve_list)
             setattr(resolve_list, _IS_GENERATED_RESOLVER_KEY, True)
             return resolve_list
 
         else:
 
-            async def resolve(self, info: Info):
+            async def resolve(self, info: Info, **kwargs):
                 instance_state = cast("InstanceState", inspect(self))
                 if relationship.key not in instance_state.unloaded:
                     related_objects = getattr(self, relationship.key)
                 else:
+                    # Reading a ``noload`` relationship never queries the database:
+                    # it gives whatever the caller put on the instance, or an empty
+                    # value. Return what it gives rather than querying the loader.
+                    if relationship.lazy == "noload":
+                        related_objects = getattr(self, relationship.key, None)
+                        if related_objects is not None:
+                            return related_objects
                     relationship_key = _get_relationship_key(
                         self,
                         relationship,
@@ -661,6 +708,7 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                     )
                 return related_objects
 
+            _accept_extra_arguments(resolve)
             setattr(resolve, _IS_GENERATED_RESOLVER_KEY, True)
             return resolve
 
@@ -785,6 +833,7 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                     key,
                     type_annotation,
                     generated_field_keys,
+                    description=column.doc,
                 )
 
     def type(
@@ -793,6 +842,7 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
         make_interface=False,
         use_federation=False,
         directives: Union[Sequence[object], None] = (),
+        description: Optional[str] = None,
     ) -> Callable[[Type[object]], Any]:
         """
         Decorate a type with this to register it as a strawberry type
@@ -985,15 +1035,17 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
             type_.__annotations__.update(old_annotations)
 
             if make_interface:
-                mapped_type = strawberry.interface(type_)
+                mapped_type = strawberry.interface(type_, description=description)
                 self.mapped_interfaces[type_.__name__] = mapped_type
             elif use_federation:
                 mapped_type = strawberry.federation.type(
-                    type_, directives=directives if directives else ()
+                    type_,
+                    directives=directives if directives else (),
+                    description=description,
                 )
                 self.mapped_types[type_.__name__] = mapped_type
             else:
-                mapped_type = strawberry.type(type_, directives=directives)
+                mapped_type = strawberry.type(type_, directives=directives, description=description)
                 self.mapped_types[type_.__name__] = mapped_type
 
             setattr(
