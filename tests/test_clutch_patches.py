@@ -247,3 +247,37 @@ async def test_unloaded_lazy_select_relationship_uses_the_loader(
 
     assert related == ["loaded employee"]
     assert loader.loaded_keys == [(1,)]
+
+
+def test_column_doc_becomes_field_description(department_and_employee_tables):
+    department_table, employee_table = department_and_employee_tables
+    mapper = StrawberrySQLAlchemyMapper()
+
+    @mapper.type(department_table)
+    class Department: ...
+
+    @mapper.type(employee_table)
+    class Employee: ...
+
+    mapper.finalize()
+
+    department_definition = get_object_definition(Department, strict=True)
+    assert department_definition.get_field("name").description == "The department's name"
+    assert department_definition.get_field("id").description is None
+
+
+def test_column_doc_does_not_replace_a_declared_field(department_and_employee_tables):
+    department_table, employee_table = department_and_employee_tables
+    mapper = StrawberrySQLAlchemyMapper()
+
+    @mapper.type(department_table)
+    class Department:
+        name: str = strawberry.field(description="Declared on the type")
+
+    @mapper.type(employee_table)
+    class Employee: ...
+
+    mapper.finalize()
+
+    department_definition = get_object_definition(Department, strict=True)
+    assert department_definition.get_field("name").description == "Declared on the type"
