@@ -842,6 +842,7 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
         make_interface=False,
         use_federation=False,
         directives: Union[Sequence[object], None] = (),
+        description: Optional[str] = None,
     ) -> Callable[[Type[object]], Any]:
         """
         Decorate a type with this to register it as a strawberry type
@@ -1034,15 +1035,17 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
             type_.__annotations__.update(old_annotations)
 
             if make_interface:
-                mapped_type = strawberry.interface(type_)
+                mapped_type = strawberry.interface(type_, description=description)
                 self.mapped_interfaces[type_.__name__] = mapped_type
             elif use_federation:
                 mapped_type = strawberry.federation.type(
-                    type_, directives=directives if directives else ()
+                    type_,
+                    directives=directives if directives else (),
+                    description=description,
                 )
                 self.mapped_types[type_.__name__] = mapped_type
             else:
-                mapped_type = strawberry.type(type_, directives=directives)
+                mapped_type = strawberry.type(type_, directives=directives, description=description)
                 self.mapped_types[type_.__name__] = mapped_type
 
             setattr(

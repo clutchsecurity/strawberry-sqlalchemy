@@ -281,3 +281,51 @@ def test_column_doc_does_not_replace_a_declared_field(department_and_employee_ta
 
     department_definition = get_object_definition(Department, strict=True)
     assert department_definition.get_field("name").description == "Declared on the type"
+
+
+def test_type_description(department_and_employee_tables):
+    department_table, employee_table = department_and_employee_tables
+    mapper = StrawberrySQLAlchemyMapper()
+
+    @mapper.type(department_table, description="A department")
+    class Department: ...
+
+    @mapper.type(employee_table, use_federation=True, description="An employee")
+    class Employee: ...
+
+    mapper.finalize()
+
+    assert get_object_definition(Department, strict=True).description == "A department"
+    assert get_object_definition(Employee, strict=True).description == "An employee"
+
+
+def test_type_description_defaults_to_none(department_and_employee_tables):
+    department_table, employee_table = department_and_employee_tables
+    mapper = StrawberrySQLAlchemyMapper()
+
+    @mapper.type(department_table)
+    class Department: ...
+
+    @mapper.type(employee_table)
+    class Employee: ...
+
+    mapper.finalize()
+
+    assert get_object_definition(Department, strict=True).description is None
+
+
+def test_interface_description(base: Any):
+    class Person(base):
+        __tablename__ = "person"
+        id = Column(Integer, primary_key=True)
+        type = Column(String(50))
+        __mapper_args__ = {"polymorphic_identity": "person", "polymorphic_on": type}
+
+    mapper = StrawberrySQLAlchemyMapper()
+
+    @mapper.type(Person, make_interface=True, description="A person")
+    class PersonInterface: ...
+
+    mapper.finalize()
+
+    assert get_object_definition(PersonInterface, strict=True).description == "A person"
