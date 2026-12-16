@@ -2,6 +2,7 @@ import ast
 import asyncio
 import collections.abc
 import dataclasses
+import inspect as python_inspect
 import sys
 import types
 import uuid
@@ -143,6 +144,27 @@ def _get_relationship_key(model: object, relationship: RelationshipProperty) -> 
     return tuple(
         getattr(model, local.key) for local, _ in relationship.local_remote_pairs or [] if local.key
     )
+
+
+def _accept_extra_arguments(resolver: Callable[..., Any]) -> Callable[..., Any]:
+    """Hide a resolver's ``**kwargs`` from the GraphQL schema.
+
+    Strawberry turns every parameter of a resolver's signature, ``**kwargs``
+    included, into a GraphQL argument. Callers may attach their own arguments to
+    a generated field by replacing its resolver's ``arguments``; the resolver
+    takes ``**kwargs`` so that Strawberry can pass those values in, and this
+    removes ``**kwargs`` from the signature Strawberry reads so it is not
+    exposed as an argument itself.
+    """
+    signature = python_inspect.signature(resolver)
+    resolver.__signature__ = signature.replace(  # type: ignore[attr-defined]
+        parameters=[
+            parameter
+            for parameter in signature.parameters.values()
+            if parameter.kind is not python_inspect.Parameter.VAR_KEYWORD
+        ]
+    )
+    return resolver
 
 
 class WithStrawberrySQLAlchemyObjectDefinition(
@@ -488,7 +510,10 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
             after: Optional[str] = None,
             last: Optional[int] = None,
             before: Optional[str] = None,
+            **kwargs,
         ):
+            # ``**kwargs`` takes the arguments a caller attached to the field (see
+            # ``_accept_extra_arguments``); they are not passed to ``resolver``.
             # Pass pagination parameters to the resolver
             related_objects = await resolver(
                 self, info, first=first, after=after, last=last, before=before
@@ -526,6 +551,7 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                 has_more_previous=has_more_previous,
             )
 
+        _accept_extra_arguments(wrapper)
         setattr(wrapper, _IS_GENERATED_RESOLVER_KEY, True)
 
         return wrapper
@@ -616,6 +642,7 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                 after: Optional[str] = None,
                 last: Optional[int] = None,
                 before: Optional[str] = None,
+                **kwargs,
             ):
                 instance_state = cast("InstanceState", inspect(self))
                 if relationship.key not in instance_state.unloaded:
@@ -639,12 +666,13 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                     )
                 return related_objects
 
+            _accept_extra_arguments(resolve_list)
             setattr(resolve_list, _IS_GENERATED_RESOLVER_KEY, True)
             return resolve_list
 
         else:
 
-            async def resolve(self, info: Info):
+            async def resolve(self, info: Info, **kwargs):
                 instance_state = cast("InstanceState", inspect(self))
                 if relationship.key not in instance_state.unloaded:
                     related_objects = getattr(self, relationship.key)
@@ -661,6 +689,7 @@ class StrawberrySQLAlchemyMapper(Generic[BaseModelType]):
                     )
                 return related_objects
 
+            _accept_extra_arguments(resolve)
             setattr(resolve, _IS_GENERATED_RESOLVER_KEY, True)
             return resolve
 
